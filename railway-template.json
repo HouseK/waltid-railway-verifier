@@ -1,0 +1,206 @@
+{
+  "services": {
+    "11111111-1111-4111-8111-111111111111": {
+      "name": "Postgres",
+      "icon": "https://devicons.railway.app/i/postgresql.svg",
+      "source": {
+        "image": "ghcr.io/housek/flanger-postgres:stable-18"
+      },
+      "deploy": {
+        "requiredMountPath": "/var/lib/postgresql/data",
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10
+      },
+      "variables": {
+        "DATABASE_URL": {
+          "defaultValue": "postgresql://${{PGUSER}}:${{POSTGRES_PASSWORD}}@${{RAILWAY_PRIVATE_DOMAIN}}:5432/${{PGDATABASE}}",
+          "description": "Private Postgres connection URL.",
+          "isOptional": false
+        },
+        "PGDATA": {
+          "defaultValue": "/var/lib/postgresql/data/pgdata",
+          "description": "Postgres data directory on the attached volume.",
+          "isOptional": false
+        },
+        "PGDATABASE": {
+          "defaultValue": "${{POSTGRES_DB}}",
+          "description": "Database name.",
+          "isOptional": false
+        },
+        "PGHOST": {
+          "defaultValue": "${{RAILWAY_PRIVATE_DOMAIN}}",
+          "description": "Private hostname.",
+          "isOptional": false
+        },
+        "PGPASSWORD": {
+          "defaultValue": "${{POSTGRES_PASSWORD}}",
+          "description": "Postgres password.",
+          "isOptional": false
+        },
+        "PGPORT": {
+          "defaultValue": "5432",
+          "description": "Postgres port.",
+          "isOptional": false
+        },
+        "PGUSER": {
+          "defaultValue": "${{POSTGRES_USER}}",
+          "description": "Postgres user.",
+          "isOptional": false
+        },
+        "POSTGRES_DB": {
+          "defaultValue": "railway",
+          "description": "Default database created on initialization.",
+          "isOptional": false
+        },
+        "POSTGRES_PASSWORD": {
+          "defaultValue": "${{ secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\") }}",
+          "description": "Generated Postgres password.",
+          "isOptional": false
+        },
+        "POSTGRES_USER": {
+          "defaultValue": "postgres",
+          "description": "Default Postgres user.",
+          "isOptional": false
+        },
+        "RAILWAY_DEPLOYMENT_DRAINING_SECONDS": {
+          "defaultValue": "60",
+          "description": "Graceful shutdown window for Postgres + Flanger + pg_squeeze.",
+          "isOptional": false
+        }
+      },
+      "volumeMounts": {
+        "11111111-1111-4111-8111-111111111111": {
+          "mountPath": "/var/lib/postgresql/data"
+        }
+      }
+    },
+    "22222222-2222-4222-8222-222222222222": {
+      "name": "Valkey",
+      "icon": "https://devicons.railway.app/i/redis.svg",
+      "source": {
+        "image": "docker.io/valkey/valkey:8.1-alpine"
+      },
+      "deploy": {
+        "startCommand": "sh -c 'exec valkey-server --bind :: 0.0.0.0 --port 6379 --save \"\" --appendonly no --maxmemory 64mb --maxmemory-policy volatile-lru --requirepass \"$VALKEY_PASSWORD\"'",
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10
+      },
+      "variables": {
+        "VALKEY_PASSWORD": {
+          "defaultValue": "${{ secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\") }}",
+          "description": "Generated Valkey password.",
+          "isOptional": false
+        },
+        "VALKEY_URL": {
+          "defaultValue": "redis://:${{VALKEY_PASSWORD}}@${{RAILWAY_PRIVATE_DOMAIN}}:6379/0",
+          "description": "Private Valkey connection URL.",
+          "isOptional": false
+        }
+      }
+    },
+    "33333333-3333-4333-8333-333333333333": {
+      "name": "verifier-api2",
+      "source": {
+        "repo": "HouseK/waltid-railway-verifier",
+        "branch": "main",
+        "rootDirectory": "services/verifier-api2"
+      },
+      "build": {
+        "builder": "DOCKERFILE",
+        "dockerfilePath": "Dockerfile"
+      },
+      "deploy": {
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10
+      },
+      "variables": {
+        "PORT": {
+          "defaultValue": "7004",
+          "description": "Internal listening port for verifier-api2.",
+          "isOptional": false
+        },
+        "PUBLIC_APP_DOMAIN": {
+          "defaultValue": "${{app.RAILWAY_PUBLIC_DOMAIN}}",
+          "description": "Public HTTPS domain of the Go BFF that proxies wallet /request and /response routes.",
+          "isOptional": false
+        },
+        "VERIFIER_CLIENT_NAME": {
+          "defaultValue": "OID4VP Verifier",
+          "description": "Verifier display name presented to wallets.",
+          "isOptional": true
+        }
+      }
+    },
+    "44444444-4444-4444-8444-444444444444": {
+      "name": "app",
+      "icon": "https://devicons.railway.app/i/go.svg",
+      "source": {
+        "repo": "HouseK/waltid-railway-verifier",
+        "branch": "main",
+        "rootDirectory": "services/app"
+      },
+      "build": {
+        "builder": "DOCKERFILE",
+        "dockerfilePath": "Dockerfile"
+      },
+      "deploy": {
+        "healthcheckPath": "/healthz",
+        "healthcheckTimeout": 30,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10
+      },
+      "networking": {
+        "serviceDomains": {
+          "44444444-4444-4444-8444-444444444444": {}
+        }
+      },
+      "variables": {
+        "APP_PUBLIC_URL": {
+          "defaultValue": "https://${{RAILWAY_PUBLIC_DOMAIN}}",
+          "description": "Public HTTPS origin used for WebAuthn RP ID / origins and OID4VP links.",
+          "isOptional": false
+        },
+        "DATABASE_URL": {
+          "defaultValue": "${{Postgres.DATABASE_URL}}",
+          "description": "Private Postgres connection string.",
+          "isOptional": false
+        },
+        "DEFAULT_DCQL_PRESET": {
+          "defaultValue": "eudi-pid-sdjwt",
+          "description": "Default OID4VP DCQL preset (eudi-pid-sdjwt, eudi-pid-mdoc, or w3c-vc-demo).",
+          "isOptional": true
+        },
+        "PORT": {
+          "defaultValue": "8080",
+          "description": "HTTP server port.",
+          "isOptional": false
+        },
+        "RP_DISPLAY_NAME": {
+          "defaultValue": "OID4VP + Passkey Verifier",
+          "description": "WebAuthn Relying Party display name.",
+          "isOptional": true
+        },
+        "SUBJECT_HASH_SALT": {
+          "defaultValue": "${{ secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\") }}",
+          "description": "Per-deployment HMAC salt for pseudonymous subject hashes.",
+          "isOptional": false
+        },
+        "TRUSTED_ISSUERS": {
+          "defaultValue": "",
+          "description": "Optional comma-separated allowlist of trusted issuer URIs/DIDs. Set in production.",
+          "isOptional": true
+        },
+        "VALKEY_URL": {
+          "defaultValue": "${{Valkey.VALKEY_URL}}",
+          "description": "Private Valkey connection string.",
+          "isOptional": false
+        },
+        "VERIFIER_INTERNAL_URL": {
+          "defaultValue": "http://${{verifier-api2.RAILWAY_PRIVATE_DOMAIN}}:7004",
+          "description": "Private internal URL of walt.id verifier-api2.",
+          "isOptional": false
+        }
+      }
+    }
+  }
+}
