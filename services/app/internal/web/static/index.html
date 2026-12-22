@@ -126,7 +126,7 @@
           <li><code>verifier-api2</code> stays private on <code>*.railway.internal</code>; only wallet <code>/request</code> &amp; <code>/response</code> are proxied.</li>
           <li>Verified claims are fetched server-to-server; PII is immediately purged from verifier memory via <code>DELETE /pii</code>.</li>
           <li>Postgres stores only a salted pseudonymous subject hash, minimal claims, and WebAuthn public keys.</li>
-          <li>WebAuthn challenges live in Valkey and are atomically consumed (<code>GETDEL</code>) to prevent replay.</li>
+          <li>WebAuthn challenges live in Postgres <code>UNLOGGED</code> tables and are atomically consumed via <code>DELETE … RETURNING</code> to prevent replay.</li>
         </ul>
       </section>
     </div>

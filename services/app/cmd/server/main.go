@@ -17,7 +17,6 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/HouseK/waltid-railway-verifier/app/internal/auth"
-	"github.com/HouseK/waltid-railway-verifier/app/internal/cache"
 	"github.com/HouseK/waltid-railway-verifier/app/internal/config"
 	"github.com/HouseK/waltid-railway-verifier/app/internal/store"
 	"github.com/HouseK/waltid-railway-verifier/app/internal/verifier"
@@ -34,7 +33,6 @@ type server struct {
 	cfg      config.Config
 	log      *slog.Logger
 	store    *store.Store
-	cache    *cache.Cache
 	verifier *verifier.Client
 	webauthn *webauthn.WebAuthn
 }
@@ -64,13 +62,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	ca, err := cache.New(ctx, cfg.ValkeyURL)
-	if err != nil {
-		logger.Error("valkey connect failed", "err", err)
-		os.Exit(1)
-	}
-	defer ca.Close()
-
 	wa, err := auth.NewWebAuthn(cfg.RPDisplayName, cfg.RPID, cfg.RPOrigins)
 	if err != nil {
 		logger.Error("webauthn init failed", "err", err)
@@ -88,10 +79,26 @@ func main() {
 		cfg:      cfg,
 		log:      logger,
 		store:    st,
-		cache:    ca,
 		verifier: vc,
 		webauthn: wa,
 	}
+
+	sweepCtx, sweepCancel := context.WithCancel(context.Background())
+	defer sweepCancel()
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-ticker.C:
+				if err := st.SweepExpired(sweepCtx); err != nil {
+					logger.Warn("ephemeral_sweep_failed", "err", err)
+				}
+			}
+		}
+	}()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", srv.handleHealthz)
@@ -181,14 +188,10 @@ func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	checks := map[string]string{"postgres": "ok", "valkey": "ok", "verifier": "ok"}
+	checks := map[string]string{"postgres": "ok", "verifier": "ok"}
 	ok := true
 	if err := s.store.Ping(ctx); err != nil {
 		checks["postgres"] = err.Error()
-		ok = false
-	}
-	if err := s.cache.Ping(ctx); err != nil {
-		checks["valkey"] = err.Error()
 		ok = false
 	}
 	if err := s.verifier.Ping(ctx); err != nil {
@@ -206,18 +209,18 @@ func (s *server) handlePresets(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, verifier.Presets())
 }
 
-func (s *server) currentSession(r *http.Request) (cache.UserSession, *store.User, error) {
+func (s *server) currentSession(r *http.Request) (store.UserSession, *store.User, error) {
 	c, err := r.Cookie(auth.SessionCookieName)
 	if err != nil || c.Value == "" {
-		return cache.UserSession{}, nil, errors.New("not signed in")
+		return store.UserSession{}, nil, errors.New("not signed in")
 	}
-	sess, err := s.cache.GetUserSession(r.Context(), c.Value)
+	sess, err := s.store.GetUserSession(r.Context(), c.Value)
 	if err != nil {
-		return cache.UserSession{}, nil, err
+		return store.UserSession{}, nil, err
 	}
 	u, err := s.store.GetUserByID(r.Context(), sess.UserID)
 	if err != nil {
-		return cache.UserSession{}, nil, err
+		return store.UserSession{}, nil, err
 	}
 	return sess, u, nil
 }
@@ -265,7 +268,7 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		_ = s.cache.DeleteUserSession(r.Context(), c.Value)
+		_ = s.store.DeleteUserSession(r.Context(), c.Value)
 	}
 	auth.ClearSessionCookie(w, s.cfg.CookieSecure)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
@@ -295,11 +298,10 @@ func (s *server) handleOID4VPStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	flowID := uuid.NewString()
-	if err := s.cache.PutOID4VPFlow(r.Context(), flowID, cache.OID4VPFlow{
+	if err := s.store.PutOID4VPFlow(r.Context(), flowID, store.OID4VPFlow{
 		VerifierSessionID: created.SessionID,
 		AuthorizationURL:  created.AuthorizationURL(),
 		Preset:            preset.ID,
-		CreatedAt:         time.Now().UTC(),
 	}, oid4vpFlowTTL); err != nil {
 		s.log.Error("oid4vp_cache_failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to persist verification flow")
@@ -321,7 +323,7 @@ func (s *server) handleOID4VPStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleOID4VPQR(w http.ResponseWriter, r *http.Request) {
 	flowID := r.PathValue("flowId")
-	flow, err := s.cache.GetOID4VPFlow(r.Context(), flowID)
+	flow, err := s.store.GetOID4VPFlow(r.Context(), flowID)
 	if err != nil || flow.AuthorizationURL == "" {
 		http.NotFound(w, r)
 		return
@@ -338,7 +340,7 @@ func (s *server) handleOID4VPQR(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleOID4VPStatus(w http.ResponseWriter, r *http.Request) {
 	flowID := r.PathValue("flowId")
-	flow, err := s.cache.GetOID4VPFlow(r.Context(), flowID)
+	flow, err := s.store.GetOID4VPFlow(r.Context(), flowID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "verification flow not found or expired")
 		return
@@ -354,7 +356,7 @@ func (s *server) handleOID4VPStatus(w http.ResponseWriter, r *http.Request) {
 	if info.Status != "SUCCESSFUL" {
 		if info.Status == "FAILED" || info.Status == "EXPIRED" {
 			_ = s.store.RecordAudit(r.Context(), flow.VerifierSessionID, nil, flow.Preset, info.Status, false)
-			_ = s.cache.DeleteOID4VPFlow(r.Context(), flowID)
+			_ = s.store.DeleteOID4VPFlow(r.Context(), flowID)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status": info.Status,
@@ -369,7 +371,7 @@ func (s *server) handleOID4VPStatus(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("oid4vp_policy_rejected", "flow_id", flowID, "err", err)
 		_ = s.store.RecordAudit(r.Context(), flow.VerifierSessionID, nil, flow.Preset, "REJECTED", false)
 		_ = s.verifier.PurgePII(r.Context(), flow.VerifierSessionID)
-		_ = s.cache.DeleteOID4VPFlow(r.Context(), flowID)
+		_ = s.store.DeleteOID4VPFlow(r.Context(), flowID)
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -392,9 +394,9 @@ func (s *server) handleOID4VPStatus(w http.ResponseWriter, r *http.Request) {
 	if err := s.verifier.PurgePII(r.Context(), flow.VerifierSessionID); err != nil {
 		s.log.Warn("oid4vp_pii_purge_failed", "session_id", flow.VerifierSessionID, "err", err)
 	}
-	_ = s.cache.DeleteOID4VPFlow(r.Context(), flowID)
+	_ = s.store.DeleteOID4VPFlow(r.Context(), flowID)
 
-	sessToken, err := s.cache.CreateUserSession(r.Context(), user.ID, "oid4vp", userSessionTTL)
+	sessToken, err := s.store.CreateUserSession(r.Context(), user.ID, "oid4vp", userSessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -422,7 +424,7 @@ func (s *server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	}
 
 	ref := uuid.NewString()
-	if err := s.cache.PutWebAuthnSession(r.Context(), "reg", ref, sessionData, challengeTTL); err != nil {
+	if err := s.store.PutWebAuthnSession(r.Context(), "reg", ref, sessionData, challengeTTL); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store challenge")
 		return
 	}
@@ -442,7 +444,7 @@ func (s *server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	sessionData, err := s.cache.ConsumeWebAuthnSession(r.Context(), "reg", c.Value)
+	sessionData, err := s.store.ConsumeWebAuthnSession(r.Context(), "reg", c.Value)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "challenge expired or already used")
 		return
@@ -475,7 +477,7 @@ func (s *server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ref := uuid.NewString()
-	if err := s.cache.PutWebAuthnSession(r.Context(), "login", ref, sessionData, challengeTTL); err != nil {
+	if err := s.store.PutWebAuthnSession(r.Context(), "login", ref, sessionData, challengeTTL); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store challenge")
 		return
 	}
@@ -489,7 +491,7 @@ func (s *server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "missing challenge cookie")
 		return
 	}
-	sessionData, err := s.cache.ConsumeWebAuthnSession(r.Context(), "login", c.Value)
+	sessionData, err := s.store.ConsumeWebAuthnSession(r.Context(), "login", c.Value)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "challenge expired or already used")
 		return
@@ -526,7 +528,7 @@ func (s *server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		s.log.Warn("update_passkey_usage_failed", "err", err)
 	}
 
-	sessToken, err := s.cache.CreateUserSession(r.Context(), matchedUser.ID, "passkey", userSessionTTL)
+	sessToken, err := s.store.CreateUserSession(r.Context(), matchedUser.ID, "passkey", userSessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return

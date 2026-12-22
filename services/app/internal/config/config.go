@@ -14,7 +14,6 @@ type Config struct {
 	RPDisplayName       string
 	RPOrigins           []string
 	DatabaseURL         string
-	ValkeyURL           string
 	VerifierInternalURL string
 	CookieSecure        bool
 	SubjectSalt         string
@@ -54,14 +53,6 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}
 
-	valkeyURL := strings.TrimSpace(os.Getenv("VALKEY_URL"))
-	if valkeyURL == "" {
-		valkeyURL = strings.TrimSpace(os.Getenv("REDIS_URL"))
-	}
-	if valkeyURL == "" {
-		return Config{}, fmt.Errorf("VALKEY_URL (or REDIS_URL) is required")
-	}
-
 	verifierURL := strings.TrimRight(envOr("VERIFIER_INTERNAL_URL", "http://verifier-api2.railway.internal:7004"), "/")
 
 	// SubjectSalt prevents cross-deployment correlation of pseudonymous subject hashes.
@@ -86,7 +77,6 @@ func Load() (Config, error) {
 		RPDisplayName:       envOr("RP_DISPLAY_NAME", "OID4VP + Passkey Verifier"),
 		RPOrigins:           []string{publicURL},
 		DatabaseURL:         dbURL,
-		ValkeyURL:           valkeyURL,
 		VerifierInternalURL: verifierURL,
 		CookieSecure:        cookieSecure,
 		SubjectSalt:         salt,

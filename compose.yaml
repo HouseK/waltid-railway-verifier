@@ -14,15 +14,6 @@ services:
       timeout: 3s
       retries: 10
 
-  valkey:
-    image: docker.io/valkey/valkey:8.1-alpine
-    command: ["valkey-server", "--bind", "0.0.0.0", "--port", "6379", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-lru"]
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   verifier-api2:
     build:
       context: ./services/verifier-api2
@@ -38,8 +29,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
       verifier-api2:
         condition: service_started
     ports:
@@ -48,7 +37,6 @@ services:
       PORT: "8080"
       APP_PUBLIC_URL: "http://localhost:8080"
       DATABASE_URL: "postgresql://postgres:localdevpassword@postgres:5432/railway?sslmode=disable"
-      VALKEY_URL: "redis://valkey:6379/0"
       VERIFIER_INTERNAL_URL: "http://verifier-api2:7004"
       SUBJECT_HASH_SALT: "local-dev-salt"
       RP_DISPLAY_NAME: "OID4VP + Passkey Verifier (Local)"

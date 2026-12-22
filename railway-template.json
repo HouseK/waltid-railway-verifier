@@ -74,30 +74,6 @@
         }
       }
     },
-    "22222222-2222-4222-8222-222222222222": {
-      "name": "Valkey",
-      "icon": "https://devicons.railway.app/i/redis.svg",
-      "source": {
-        "image": "docker.io/valkey/valkey:8.1-alpine"
-      },
-      "deploy": {
-        "startCommand": "sh -c 'exec valkey-server --bind :: 0.0.0.0 --port 6379 --save \"\" --appendonly no --maxmemory 64mb --maxmemory-policy volatile-lru --requirepass \"$VALKEY_PASSWORD\"'",
-        "restartPolicyType": "ON_FAILURE",
-        "restartPolicyMaxRetries": 10
-      },
-      "variables": {
-        "VALKEY_PASSWORD": {
-          "defaultValue": "${{ secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\") }}",
-          "description": "Generated Valkey password.",
-          "isOptional": false
-        },
-        "VALKEY_URL": {
-          "defaultValue": "redis://:${{VALKEY_PASSWORD}}@${{RAILWAY_PRIVATE_DOMAIN}}:6379/0",
-          "description": "Private Valkey connection URL.",
-          "isOptional": false
-        }
-      }
-    },
     "33333333-3333-4333-8333-333333333333": {
       "name": "verifier-api2",
       "source": {
@@ -189,11 +165,6 @@
           "defaultValue": "",
           "description": "Optional comma-separated allowlist of trusted issuer URIs/DIDs. Set in production.",
           "isOptional": true
-        },
-        "VALKEY_URL": {
-          "defaultValue": "${{Valkey.VALKEY_URL}}",
-          "description": "Private Valkey connection string.",
-          "isOptional": false
         },
         "VERIFIER_INTERNAL_URL": {
           "defaultValue": "http://${{verifier-api2.RAILWAY_PRIVATE_DOMAIN}}:7004",
