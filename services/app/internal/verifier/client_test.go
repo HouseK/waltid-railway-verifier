@@ -90,4 +90,11 @@ func TestClientLifecycleAndMinimizedClaims(t *testing.T) {
 	if _, err := strictClient.ExtractMinimizedClaims(info, preset.Format); err == nil {
 		t.Fatal("expected untrusted issuer to be rejected")
 	}
+
+	// Failed policy inside policy_results must be rejected even if status says SUCCESSFUL.
+	badPolicyInfo := info
+	badPolicyInfo.PolicyResults = json.RawMessage(`{"pid_sdjwt":{"policyName":"SignaturePolicy","success":false}}`)
+	if _, err := client.ExtractMinimizedClaims(badPolicyInfo, preset.Format); err == nil {
+		t.Fatal("expected failed policy_results to be rejected")
+	}
 }

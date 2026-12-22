@@ -240,7 +240,7 @@ func (c *Client) PurgePII(ctx context.Context, sessionID string) error {
 }
 
 func (c *Client) Ping(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/transaction-data-profiles", nil)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode >= 400 {
 		return fmt.Errorf("verifier unhealthy: status %d", resp.StatusCode)
 	}
 	return nil
@@ -271,6 +271,9 @@ type ExtractedClaims struct {
 func (c *Client) ExtractMinimizedClaims(info SessionInfo, fallbackFormat string) (ExtractedClaims, error) {
 	if info.Status != "SUCCESSFUL" {
 		return ExtractedClaims{}, fmt.Errorf("session status is %q, not SUCCESSFUL", info.Status)
+	}
+	if err := checkPolicyResults(info.PolicyResults); err != nil {
+		return ExtractedClaims{}, err
 	}
 
 	var firstCred map[string]any
@@ -388,4 +391,47 @@ func firstString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// checkPolicyResults provides defense-in-depth by inspecting verifier-api2's
+// policy_results tree and rejecting if any policy explicitly reported success=false.
+func checkPolicyResults(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var tree any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return fmt.Errorf("invalid policy_results json: %w", err)
+	}
+	var inspect func(v any) error
+	inspect = func(v any) error {
+		switch node := v.(type) {
+		case map[string]any:
+			if okVal, exists := node["success"]; exists {
+				if b, isBool := okVal.(bool); isBool && !b {
+					name, _ := node["policy"].(string)
+					if name == "" {
+						name, _ = node["policyName"].(string)
+					}
+					if name == "" {
+						name = "unknown"
+					}
+					return fmt.Errorf("verification policy %q failed", name)
+				}
+			}
+			for _, child := range node {
+				if err := inspect(child); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, item := range node {
+				if err := inspect(item); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return inspect(tree)
 }

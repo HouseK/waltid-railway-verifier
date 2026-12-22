@@ -257,6 +257,17 @@ func (s *Store) UpdatePasskeyUsage(ctx context.Context, cred *webauthn.Credentia
 	return nil
 }
 
+func (s *Store) DeletePasskey(ctx context.Context, userID uuid.UUID, credentialID []byte) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM passkeys WHERE user_id = $1 AND credential_id = $2`, userID, credentialID)
+	if err != nil {
+		return fmt.Errorf("delete passkey: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) RecordAudit(ctx context.Context, sessionID string, userID *uuid.UUID, preset, status string, policyPassed bool) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO verification_audit (session_id, user_id, preset, status, policy_passed)

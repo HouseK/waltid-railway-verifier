@@ -79,3 +79,15 @@ func SetChallengeCookie(w http.ResponseWriter, ref string, secure bool) {
 		MaxAge:   300,
 	})
 }
+
+func ClearChallengeCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     ChallengeCookie,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}

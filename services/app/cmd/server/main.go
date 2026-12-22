@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -118,13 +119,14 @@ func main() {
 	mux.HandleFunc("POST /api/passkeys/register/finish", srv.handlePasskeyRegisterFinish)
 	mux.HandleFunc("POST /api/passkeys/login/begin", srv.handlePasskeyLoginBegin)
 	mux.HandleFunc("POST /api/passkeys/login/finish", srv.handlePasskeyLoginFinish)
+	mux.HandleFunc("DELETE /api/passkeys/{id}", srv.handlePasskeyDelete)
 
 	// Embedded reference UI
 	mux.Handle("/", web.Handler())
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           srv.withLogging(mux),
+		Handler:           srv.withLogging(srv.withSecurityHeaders(srv.withCSRFGuard(mux))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -180,6 +182,40 @@ func (sw *statusWriter) WriteHeader(code int) {
 	sw.ResponseWriter.WriteHeader(code)
 }
 
+func (s *server) withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "publickey-credentials-get=(self), publickey-credentials-create=(self)")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		if s.cfg.CookieSecure {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withCSRFGuard enforces same-origin on state-changing /api/* requests using
+// Fetch Metadata (Sec-Fetch-Site) and Origin validation. Wallet-facing
+// /verification-session/* routes are excluded because wallets post cross-origin.
+func (s *server) withCSRFGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+				writeError(w, http.StatusForbidden, "cross-site request rejected")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, s.cfg.PublicURL) {
+				writeError(w, http.StatusForbidden, "origin mismatch")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -232,6 +268,7 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type pkView struct {
+		ID             string     `json:"id"`
 		Label          string     `json:"label"`
 		SignCount      uint32     `json:"sign_count"`
 		BackupEligible bool       `json:"backup_eligible"`
@@ -243,6 +280,7 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 	pks := make([]pkView, 0, len(u.Passkeys))
 	for _, pk := range u.Passkeys {
 		pks = append(pks, pkView{
+			ID:             base64.RawURLEncoding.EncodeToString(pk.CredentialID),
 			Label:          pk.Label,
 			SignCount:      pk.SignCount,
 			BackupEligible: pk.BackupEligible,
@@ -445,6 +483,7 @@ func (s *server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 	}
 
 	sessionData, err := s.store.ConsumeWebAuthnSession(r.Context(), "reg", c.Value)
+	auth.ClearChallengeCookie(w, s.cfg.CookieSecure)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "challenge expired or already used")
 		return
@@ -492,6 +531,7 @@ func (s *server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sessionData, err := s.store.ConsumeWebAuthnSession(r.Context(), "login", c.Value)
+	auth.ClearChallengeCookie(w, s.cfg.CookieSecure)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "challenge expired or already used")
 		return
@@ -538,6 +578,28 @@ func (s *server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		"status":  "signed_in",
 		"user_id": matchedUser.ID,
 	})
+}
+
+func (s *server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
+	_, user, err := s.currentSession(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	credID, err := base64.RawURLEncoding.DecodeString(r.PathValue("id"))
+	if err != nil || len(credID) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid credential id")
+		return
+	}
+	if err := s.store.DeletePasskey(r.Context(), user.ID, credID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "passkey not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to delete passkey")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
